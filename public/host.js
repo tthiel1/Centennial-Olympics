@@ -36,11 +36,8 @@ export function viewHostHome() {
         <label>Starting chips<input id="ev-chips" name="startingChips" type="number" min="0" value="100" inputmode="numeric"></label>
         <label>Betting window, seconds<input id="ev-bet" name="betWindow" type="number" min="0" value="60" inputmode="numeric"></label>
       </div>
-      <div class="row2">
-        <label>Winner stays on: wins in a row for a crown<input id="ev-king" name="kingStreak" type="number" min="2" max="10" value="3" inputmode="numeric"></label>
-        <label>Chips paid for a crown<input id="ev-crown" name="crownChips" type="number" min="0" value="25" inputmode="numeric"></label>
-      </div>
-      <p class="hint">When the event ends, the top three chip holders who finished ahead get 3, 2 and 1 bonus points.</p>
+      <label>Winner stays on: wins in a row for a crown<input id="ev-king" name="kingStreak" type="number" min="2" max="10" value="3" inputmode="numeric"></label>
+      <p class="hint">Three scores run all night: points for round placings, chips for betting, and Crown Coins for winner-stays-on games. When the event ends, the top three chip holders and the top three Crown Coin holders each get 3, 2 and 1 bonus points.</p>
       <button class="btn primary">Create event</button>
     </form>
   </main>`;
@@ -93,7 +90,7 @@ export function viewHostEvent() {
         <button class="btn" data-act="host-clear-hill" data-game="${x.game}">Clear</button></li>`)}</ul>` : ''}
 
     <h2>Leaders</h2>
-    ${top.length ? h`<ol class="list">${top.map((p) => h`<li><span><strong>${p.name}</strong><small>${p.w}–${p.l} tonight, ${p.chips} chips${p.crowns ? `, ${p.crowns} ${p.crowns === 1 ? 'crown' : 'crowns'}` : ''}</small></span><b>${p.pts} pts</b></li>`)}</ol>` : h`<p class="empty">No players yet.</p>`}
+    ${top.length ? h`<ol class="list">${top.map((p) => h`<li><span><strong>${p.name}</strong><small>${p.w}–${p.l} tonight, ${p.chips} chips${p.coins ? `, ${p.coins} Crown ${p.coins === 1 ? 'Coin' : 'Coins'}` : ''}</small></span><b>${p.pts} pts</b></li>`)}</ol>` : h`<p class="empty">No players yet.</p>`}
 
     <h2>Get people in</h2>
     <div class="join-box">

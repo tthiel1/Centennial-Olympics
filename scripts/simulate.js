@@ -81,7 +81,14 @@ const run = async () => {
   console.log(`Simulating an event with ${PLAYERS} players against ${BASE}\n`);
   const tag = crypto.randomBytes(2).toString('hex');
   const host = await new Client(`Host ${tag}`).register();
-  ok(host.isHost, 'The first account should be the host. Is the database empty?');
+  if (process.env.HOST_CODE) { // the server was started with a host code: being first is not enough
+    ok(!host.isHost, 'with a host code set, the first account is not automatically a host');
+    await fails(host.call('/me/host-code', { code: 'not-the-code' }), 403, 'a wrong host code is refused');
+    await host.call('/me/host-code', { code: process.env.HOST_CODE });
+    ok((await host.call('/me')).user.isHost, 'the right host code unlocks host tools');
+  } else {
+    ok(host.isHost, 'The first account should be the host. Is the database empty?');
+  }
   const players = await Promise.all(Array.from({ length: PLAYERS }, (_, i) => new Client(`P${String(i + 1).padStart(2, '0')} ${tag}`).register()));
   ok(players.every((p) => !p.isHost), 'later accounts are not hosts');
   await fails(new Client(players[0].name.toUpperCase()).register(), 409, 'duplicate username (any letter case) is refused');
@@ -249,12 +256,10 @@ const run = async () => {
   await concede(km, k2, 'b');
   await live.until(() => hill()?.streak === 2);
   eq(hill().line.map((l) => l[1]), [k3.id], 'a challenger leaves the line when their game starts');
-  const chipsBefore = pl(k0).chips;
   km = await kstart(k0, k3); // the king can also start it against whoever is next
   await concede(km, k3, 'a');
   await live.until((x) => !x.hills.some((h) => h.game === K));
-  eq(pl(k0).chips, chipsBefore + 25, 'three in a row pays the crown chips');
-  eq(pl(k0).crowns, 1, 'the crown is counted');
+  eq([pl(k0).coins, pl(k0).crowns, pl(k0).chips], [5, 1, 100], 'three wins earn 3 Crown Coins plus 2 for the crown, and no chips');
   ok(live.snap.feed.find((f) => f.id === km)?.crown, 'the crowning win is marked in the results');
   km = await kstart(k4, k5); // the hill is open again
   await concede(km, k4, 'b');
@@ -272,6 +277,7 @@ const run = async () => {
   await live.until((x) => x.round.status === 'final' && x.round.n === 2);
   s = live.snap;
   eq(s.hills, [], 'hills and lines reset when a round is scored');
+  eq([pl(k5).coins, pl(k1).coins, pl(k2).coins], [1, 1, 0], 'every win on a winner-stays-on game earns one Crown Coin');
   const team = (id) => s.teams.find((t) => t.id === id);
   eq([team(teamIds[0]).pts, team(teamIds[2]).pts, team(teamIds[1]).pts, team(teamIds[3]).pts], [3, 2, 0, 0], 'team round: 2-0 is first, 1-1 is second, winless teams score nothing');
   ok(team(teamIds[0]).mmr > 1000 && team(teamIds[3]).mmr < 1000, 'teams have their own MMR');
@@ -281,7 +287,7 @@ const run = async () => {
   eq(s.teams.reduce((n, t) => n + t.mmr, 0), 1000 * s.teams.length, 'team MMR is zero-sum');
   let net = 0;
   for (const p of players) for (const b of (await p.call(`/events/${eventId}/my-bets`)).bets) net += b.status === 'won' ? b.payout - b.amount : b.status === 'lost' ? -b.amount : 0;
-  eq(s.players.reduce((n, p) => n + p.chips, 0), 100 * PLAYERS + net + 25, 'chips on the board match every bet won and lost, plus one crown');
+  eq(s.players.reduce((n, p) => n + p.chips, 0), 100 * PLAYERS + net, 'chips on the board match every bet won and lost');
 
   // ---------- wrap up ----------
   await host.call(`/host/events/${eventId}/players/${players.at(-1).id}/remove`, {});
@@ -294,6 +300,8 @@ const run = async () => {
   const bonus = live.snap.chipBonus;
   ok(richest.chips > 100 && bonus[0][0] === richest.id && bonus[0][2] === 3, 'the top chip holder gets 3 bonus points when the event ends');
   eq(pl(richest).pts, richest.pts + 3, 'the chip bonus is added to their ranking points');
+  eq(live.snap.coinBonus.solo.map((b) => [b[0], b[1], b[2]]), [[k0.id, 1, 3], ...[k1.id, k5.id].sort((a, b) => a - b).map((id) => [id, 2, 2])], 'Crown Coin bonus: 3 points for the most coins, tied runners-up share second');
+  eq(pl(k0).pts, atEnd.find((p) => p.id === k0.id).pts + 3, 'the Crown Coin bonus is added to ranking points');
   ok(bonus.length <= 3 || bonus.filter((b) => b[1] === 1).length > 1, 'only the top three chip places score');
   ok(bonus.every((b) => atEnd.find((p) => p.id === b[0]).chips > 100), 'only players who finished ahead get a chip bonus');
   const hub = await host.call('/hub');

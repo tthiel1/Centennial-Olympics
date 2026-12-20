@@ -174,3 +174,7 @@ CREATE TABLE IF NOT EXISTS event_bonuses (
   points     INTEGER NOT NULL,
   PRIMARY KEY (event_id, kind, entrant_id, reason)
 );
+
+-- Crown Coins: the third score, earned by winning on winner-stays-on games.
+-- coins = Crown Coins the winner of this match earned. (events.crown_chips is no longer used.)
+ALTER TABLE matches ADD COLUMN IF NOT EXISTS coins INTEGER NOT NULL DEFAULT 0;

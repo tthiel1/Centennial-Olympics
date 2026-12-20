@@ -86,7 +86,7 @@ body.dark .btn.danger { color: #FFB39C; }
 
 /* segmented switch */
 .seg { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; border: 2px solid currentColor; border-radius: var(--r); overflow: hidden; margin: 14px 0; }
-.seg button { background: none; border: 0; padding: 11px 6px; font-weight: 700; min-height: 46px; }
+.seg button { background: none; border: 0; padding: 11px 4px; font-weight: 700; min-height: 46px; }
 .seg button + button { border-left: 2px solid currentColor; }
 body.dark .seg button.on { background: var(--chalk); color: var(--green); }
 body.light .seg button.on { background: var(--green); color: var(--chalk); }
@@ -165,8 +165,8 @@ body.light .board li.me { background: rgba(229, 168, 0, .2); box-shadow: -8px 0 
 .clock.hot { color: var(--red); }
 .clock-meta { display: grid; gap: 1px; font-size: .92rem; color: var(--soft); min-width: 0; flex: 1; }
 .clock-meta strong { color: var(--chalk); font-size: 1.05rem; }
-.my-strip { display: grid; grid-template-columns: repeat(3, 1fr); border-top: 1px solid var(--line); }
-.my-strip div { padding: 8px 0 10px; display: flex; align-items: baseline; gap: 8px; }
+.my-strip { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; border-top: 1px solid var(--line); }
+.my-strip div { padding: 8px 0 10px; display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; }
 .my-strip div + div { border-left: 1px solid var(--line); padding-left: 12px; }
 .my-strip dt { font-size: .78rem; font-weight: 600; color: var(--soft); order: 2; }
 .my-strip dd { font: 400 1.3rem/1 var(--display); }

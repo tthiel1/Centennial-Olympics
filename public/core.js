@@ -37,7 +37,7 @@ export async function api(path, body) {
 
 export async function loadMe() {
   const d = await api('/me');
-  S.me = d.user; S.teams = d.teams;
+  S.me = d.user; S.teams = d.teams; S.hostCodeOn = !!d.hostCodeOn;
 }
 
 // ----- toasts -----

@@ -54,6 +54,7 @@ export function viewEventPage() {
       <div><dt>Points</dt><dd>${me.pts}</dd></div>
       <div><dt>Tonight</dt><dd>${me.w}–${me.l}</dd></div>
       <div><dt>Chips</dt><dd>${me.chips}</dd></div>
+      ${hasHills() ? h`<div><dt>Coins</dt><dd>${me.coins}</dd></div>` : ''}
     </dl>` : ''}
   </header>
   <main class="ev-main">${S.tab === 'board' ? boardTab() : S.tab === 'matches' ? matchesTab() : S.tab === 'play' ? playTab() : meTab()}</main>
@@ -74,8 +75,11 @@ function gate(what) {
 function boardTab() {
   const s = S.snap;
   const seg = [['solo', 'Players'], ['team', 'Teams'], ['chips', 'Chips']];
+  if (hasHills()) seg.push(['coins', 'Crowns']);
   let rows;
-  if (S.board === 'chips') {
+  if (S.board === 'coins') {
+    rows = coinsBoard();
+  } else if (S.board === 'chips') {
     const list = [...s.players].sort((x, y) => y.chips - x.chips || x.name.localeCompare(y.name));
     rows = list.length ? h`<ol class="board">${list.map((p, i) => h`<li class="${p.id === S.me?.id ? 'me' : ''}">
         <span class="rank">${i + 1}</span><span class="who">${p.name}</span><span class="pts chips">${p.chips}</span></li>`)}</ol>
@@ -100,13 +104,30 @@ function boardTab() {
   ${!S.me && s.event.status !== 'finished' ? h`<div class="gate slim"><a class="btn primary" data-link href="/login?next=${encodeURIComponent(location.pathname)}">Sign in to play</a></div>` : ''}
   <div class="seg" role="tablist">${seg.map(([id, label]) => h`<button role="tab" data-act="board" data-board="${id}" class="${S.board === id ? 'on' : ''}" aria-selected="${String(S.board === id)}">${label}</button>`)}</div>
   ${rows}
-  ${S.board !== 'chips' && s.podiums.length ? h`<h2>Rounds so far</h2><ul class="rounds">${s.podiums.map((r) => h`<li><strong>Round ${r.n}</strong>
+  ${(S.board === 'solo' || S.board === 'team') && s.podiums.length ? h`<h2>Rounds so far</h2><ul class="rounds">${s.podiums.map((r) => h`<li><strong>Round ${r.n}</strong>
       ${r[kind].length ? h`<span>${r[kind].map(([id, place, pts]) => h`<em>${ordinal(place)} ${nameOf(kind, id)} <b>+${pts}</b></em>`)}</span>` : h`<span>No ${kind === 'team' ? 'team' : 'player'} games</span>`}</li>`)}
-      ${kind === 'solo' && s.chipBonus.length ? h`<li><strong>Chip bonus</strong><span>${s.chipBonus.map(([id, place, pts]) => h`<em>${ordinal(place)} ${nameOf('solo', id)} <b>+${pts}</b></em>`)}</span></li>` : ''}</ul>` : ''}
+      ${kind === 'solo' && s.chipBonus.length ? h`<li><strong>Chip bonus</strong><span>${s.chipBonus.map(([id, place, pts]) => h`<em>${ordinal(place)} ${nameOf('solo', id)} <b>+${pts}</b></em>`)}</span></li>` : ''}
+      ${s.coinBonus[kind].length ? h`<li><strong>Coin bonus</strong><span>${s.coinBonus[kind].map(([id, place, pts]) => h`<em>${ordinal(place)} ${nameOf(kind, id)} <b>+${pts}</b></em>`)}</span></li>` : ''}</ul>` : ''}
   ${s.feed.length ? h`<h2>Latest results</h2><ul class="feed">${s.feed.map((m) => {
     const w = m.winner === 'a' ? m.a : m.b, l = m.winner === 'a' ? m.b : m.a;
     return h`<li><span><strong>${nameOf(m.kind, w)}</strong> beat ${nameOf(m.kind, l)}</span><small>${gameName(m.game)}, +${Math.abs(m.da)} MMR${m.crown ? ', crown' : ''}</small></li>`;
   })}</ul>` : ''}`;
+}
+
+/** True once this event has a winner-stays-on game, or anyone holds a Crown Coin. */
+const hasHills = () => S.snap.games.some((g) => g.king) || S.snap.players.some((p) => p.coins) || S.snap.teams.some((t) => t.coins);
+
+function coinsBoard() {
+  const s = S.snap;
+  const rank = (list) => list.filter((p) => p.coins > 0).sort((x, y) => y.coins - x.coins || x.name.localeCompare(y.name));
+  const players = rank(s.players), teams = rank(s.teams);
+  const rows = (list, isTeam) => h`<ol class="board">${list.map((p, i) => h`<li class="${(isTeam ? L.myTeams.has(p.id) : p.id === S.me?.id) ? 'me' : ''}">
+    <span class="rank">${i + 1}</span><span class="who">${p.name}${p.crowns ? h`<small>${p.crowns} ${p.crowns === 1 ? 'crown' : 'crowns'}</small>` : ''}</span><span class="pts chips">${p.coins}</span></li>`)}</ol>`;
+  const done = s.coinBonus.solo.length || s.coinBonus.team.length;
+  return h`${players.length ? rows(players, false) : h`<p class="empty">Nobody has a Crown Coin yet. Win on a winner-stays-on game to earn one.</p>`}
+    ${teams.length ? h`<h2>Teams</h2>${rows(teams, true)}` : ''}
+    <p class="note pad">${done ? 'The top Crown Coin holders earned bonus points, shown under Players and Teams.'
+      : `Every win on a winner-stays-on game earns ${s.event.coinsPerWin} Crown Coin, and ${s.event.kingStreak} in a row earns a crown worth ${s.event.coinsForCrown} more. When the night ends, the top three coin holders get 3, 2 and 1 bonus points.`}</p>`;
 }
 
 // ---------- Games in play ----------
@@ -247,10 +268,10 @@ function hillPanel(game, hill, kind, team, busy) {
     : h`<button class="btn primary wide" data-act="hill-join" ${data}>Get in line</button>`;
   const lineList = line.length ? h`<h2>In line</h2><ol class="line">${line.map((id, i) => h`<li class="${id === myId ? 'me' : ''}"><span>${i + 1}</span>${nameOf(kind, id)}</li>`)}</ol>` : '';
   const playing = inPlay ? h`<p class="note">${nameOf(inPlay.kind, inPlay.a)} v ${nameOf(inPlay.kind, inPlay.b)} is in play.</p>` : '';
-  const prize = `a crown and ${s.event.crownChips} chips`;
+  const prize = `a crown, worth ${s.event.coinsForCrown} extra Crown Coins`;
 
   if (hill.king === null) {
-    const intro = h`<div class="hill"><p class="hill-king">Nobody holds ${game.name}</p><p>Winner stays on. Win ${cap} in a row to retire with ${prize}.</p></div>`;
+    const intro = h`<div class="hill"><p class="hill-king">Nobody holds ${game.name}</p><p>Winner stays on, and every win here earns ${s.event.coinsPerWin} Crown Coin. Win ${cap} in a row to retire with ${prize}.</p></div>`;
     if (inPlay) return h`${intro}${playing}${lineList}${lineBtn}`;
     if (!line.length || pos === 0) return h`${intro}${lineList}${opponentPicker(kind, team, busy, 'Who are you playing?')}${pos === 0 ? lineBtn : ''}`;
     return h`${intro}${lineList}<p class="note">${nameOf(kind, line[0])} is first in line and picks who they play.</p>${lineBtn}`;

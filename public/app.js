@@ -98,6 +98,11 @@ function viewAccount() {
     <dl class="facts light"><div><dt>Rating (MMR)</dt><dd>${u.mmr}</dd></div><div><dt>All time</dt><dd>${u.wins}–${u.losses}</dd></div><div><dt>Teams</dt><dd>${S.teams.length}</dd></div></dl>
     <a class="btn wide" data-link href="/teams">Your teams</a>
     ${u.isHost ? h`<a class="btn wide" data-link href="/host">Host tools</a>` : ''}
+    ${!u.isHost && S.hostCodeOn ? h`<h2>Running an event?</h2>
+    <form class="form inline" data-form="host-code">
+      <label>Host code<input id="host-code" name="code" type="password" required autocomplete="off" data-fresh></label>
+      <button class="btn">Unlock host tools</button>
+    </form>` : ''}
     <h2>Change password</h2>
     <form class="form" data-form="password">
       <label>Current password<input id="pw-cur" name="current" type="password" required autocomplete="current-password"></label>
@@ -307,6 +312,7 @@ document.addEventListener('click', async (e) => {
 const forms = {
   login: async (f) => { await api('/login', f); await loadMe(); go(nextUrl(), true); },
   register: async (f) => { await api('/register', f); await loadMe(); toast(`Welcome, ${S.me.username}`); go(nextUrl(), true); },
+  'host-code': async (f) => { await api('/me/host-code', f); await loadMe(); toast('Host tools unlocked'); go('/host'); },
   password: async (f, form) => { await api('/me/password', f); form.reset(); toast('Password changed'); },
   'team-create': async (f, form) => { await api('/teams', f); form.reset(); await loadMe(); render(); toast('Team created'); },
   'team-join': async (f, form) => { const r = await api('/teams/join', f); form.reset(); await loadMe(); render(); toast(`Joined ${r.name}`); },

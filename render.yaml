@@ -31,5 +31,7 @@ services:
         fromDatabase:
           name: centennial-olympics-db
           property: connectionString
-      - key: ADMIN_USERNAMES   # your username(s), comma separated; these accounts are always hosts
+      - key: HOST_CODE         # a private passphrase; people who enter it on their account page become hosts
+        sync: false
+      - key: ADMIN_USERNAMES   # optional: username(s), comma separated, that are always hosts
         sync: false

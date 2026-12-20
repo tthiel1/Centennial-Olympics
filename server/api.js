@@ -6,7 +6,7 @@ import {
   bad, hashPassword, verifyPassword, startSession, endSession, endOtherSessions,
   clearSessionCache, requireUser, requireHost, rateLimit,
 } from './auth.js';
-import { mmrDeltas, payoutMultiplier, rankRound, rankChips } from './logic.js';
+import { mmrDeltas, payoutMultiplier, rankRound, rankBonus, COINS_PER_HILL_WIN, COINS_FOR_CROWN } from './logic.js';
 import { touch, currentJson, subscribe } from './live.js';
 
 export const api = Router();
@@ -25,6 +25,7 @@ const text = (v, name, min, max) => {
 };
 const slugify = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'game';
 const adminNames = () => (process.env.ADMIN_USERNAMES || '').toLowerCase().split(',').map((s) => s.trim()).filter(Boolean);
+const hostCode = () => (process.env.HOST_CODE || '').trim();
 const publicUser = (u) => ({ id: u.id, username: u.username, isHost: u.is_host, mmr: u.mmr, wins: u.wins, losses: u.losses });
 
 async function touchOpenEvents() {
@@ -78,32 +79,27 @@ const entrantName = async (c, kind, id) =>
   (await c.query(kind === 'solo' ? 'SELECT username AS name FROM users WHERE id = $1' : 'SELECT name FROM teams WHERE id = $1', [id])).rows[0]?.name || 'They';
 
 /**
- * King of the hill. After a result on a winner-stays-on game:
+ * King of the hill. After a result on a winner-stays-on game, the winner earns a Crown Coin, and:
  *  - the king wins: their run grows; at the event's run length they earn a crown
- *    (bonus chips) and step off so the hill opens up
+ *    (extra Crown Coins) and step off so the hill opens up
  *  - the challenger wins, or nobody held the hill: the winner is the new king on 1
  * A late result that does not involve the current king leaves the hill alone.
  */
 async function hillAfterResult(c, m, winner) {
   const game = (await c.query('SELECT king_mode FROM games WHERE id = $1', [m.game_id])).rows[0];
   if (!game?.king_mode) return;
-  const ev = (await c.query('SELECT king_streak, crown_chips FROM events WHERE id = $1', [m.event_id])).rows[0];
+  const ev = (await c.query('SELECT king_streak FROM events WHERE id = $1', [m.event_id])).rows[0];
   const hill = (await c.query('SELECT kind, king_id, streak FROM hills WHERE event_id = $1 AND game_id = $2 FOR UPDATE', [m.event_id, m.game_id])).rows[0];
   const winId = winner === 'a' ? m.a_id : m.b_id, loseId = winner === 'a' ? m.b_id : m.a_id;
   const holds = (id) => hill && hill.kind === m.kind && hill.king_id === id;
+  let coins = COINS_PER_HILL_WIN, crown = false;
   if (holds(winId)) {
     if (hill.streak + 1 < ev.king_streak) {
       await c.query('UPDATE hills SET streak = streak + 1 WHERE event_id = $1 AND game_id = $2', [m.event_id, m.game_id]);
-      return;
-    }
-    await c.query('DELETE FROM hills WHERE event_id = $1 AND game_id = $2', [m.event_id, m.game_id]);
-    await c.query('UPDATE matches SET crown = true WHERE id = $1', [m.id]);
-    if (m.kind === 'solo') {
-      await c.query('UPDATE event_players SET chips = chips + $3 WHERE event_id = $1 AND user_id = $2 AND NOT removed', [m.event_id, winId, ev.crown_chips]);
-    } else { // every team mate who is at the event gets the chips
-      await c.query(
-        `UPDATE event_players ep SET chips = ep.chips + $3 FROM team_members tm
-          WHERE tm.team_id = $2 AND ep.user_id = tm.user_id AND ep.event_id = $1 AND NOT ep.removed`, [m.event_id, winId, ev.crown_chips]);
+    } else {
+      await c.query('DELETE FROM hills WHERE event_id = $1 AND game_id = $2', [m.event_id, m.game_id]);
+      coins += COINS_FOR_CROWN;
+      crown = true;
     }
   } else if (!hill || holds(loseId)) {
     await c.query(
@@ -112,6 +108,7 @@ async function hillAfterResult(c, m, winner) {
       [m.event_id, m.game_id, m.kind, winId]);
     await c.query('DELETE FROM hill_line WHERE event_id = $1 AND game_id = $2 AND kind = $3 AND entrant_id = $4', [m.event_id, m.game_id, m.kind, winId]);
   }
+  await c.query('UPDATE matches SET coins = $2, crown = $3 WHERE id = $1', [m.id, coins, crown]);
 }
 
 /** Winner-stays-on rules for starting a game. Throws if this pairing is not allowed right now. */
@@ -155,7 +152,8 @@ api.post('/register', rateLimit(300, 5 * 60_000), async (req, res) => {
   try {
     user = await tx(async (c) => {
       await c.query('SELECT pg_advisory_xact_lock(8, 0)');
-      const first = (await c.query('SELECT 1 FROM users LIMIT 1')).rowCount === 0;
+      // Without a host code or a list of admin usernames (a fresh install), the first account is the host.
+      const first = !hostCode() && !adminNames().length && (await c.query('SELECT 1 FROM users LIMIT 1')).rowCount === 0;
       const isHost = first || adminNames().includes(lower);
       const { rows } = await c.query(
         `INSERT INTO users (username, username_lower, password_hash, is_host) VALUES ($1, $2, $3, $4)
@@ -188,7 +186,7 @@ api.post('/login', rateLimit(10, 60_000, (req) => String(req.body?.username ?? '
 api.post('/logout', async (req, res) => { await endSession(req, res); res.json({ ok: true }); });
 
 api.get('/me', async (req, res) => {
-  if (!req.user) return res.json({ user: null, teams: [] });
+  if (!req.user) return res.json({ user: null, teams: [], hostCodeOn: !!hostCode() });
   const [u, teams] = await Promise.all([
     q('SELECT id, username, is_host, mmr, wins, losses FROM users WHERE id = $1', [req.user.id]),
     q(`SELECT t.id, t.name, t.join_code, t.mmr, t.wins, t.losses,
@@ -196,7 +194,7 @@ api.get('/me', async (req, res) => {
                  FROM team_members m JOIN users u ON u.id = m.user_id WHERE m.team_id = t.id) AS members
          FROM teams t JOIN team_members tm ON tm.team_id = t.id WHERE tm.user_id = $1 ORDER BY t.name_lower`, [req.user.id]),
   ]);
-  res.json({ user: publicUser(u.rows[0]), teams: teams.rows.map((t) => ({ id: t.id, name: t.name, code: t.join_code, mmr: t.mmr, wins: t.wins, losses: t.losses, members: t.members })) });
+  res.json({ hostCodeOn: !!hostCode(), user: publicUser(u.rows[0]), teams: teams.rows.map((t) => ({ id: t.id, name: t.name, code: t.join_code, mmr: t.mmr, wins: t.wins, losses: t.losses, members: t.members })) });
 });
 
 api.post('/me/password', requireUser, async (req, res) => {
@@ -207,6 +205,16 @@ api.post('/me/password', requireUser, async (req, res) => {
   await q('UPDATE users SET password_hash = $2 WHERE id = $1', [req.user.id, await hashPassword(next)]);
   await endOtherSessions(req.user.id);
   await startSession(res, req.user.id);
+  res.json({ ok: true });
+});
+
+/** Become a host by entering the host code that the owner set on the server (HOST_CODE). */
+api.post('/me/host-code', requireUser, rateLimit(5, 60_000, (req) => req.user.id), async (req, res) => {
+  const want = Buffer.from(hostCode()), got = Buffer.from(String(req.body.code ?? '').trim());
+  if (!want.length) throw bad('Host codes are not set up on this site.');
+  if (got.length !== want.length || !crypto.timingSafeEqual(got, want)) throw bad('That host code is not right.', 403);
+  await q('UPDATE users SET is_host = true WHERE id = $1', [req.user.id]);
+  clearSessionCache();
   res.json({ ok: true });
 });
 
@@ -579,24 +587,23 @@ function eventFields(body) {
     startingChips: num(body.startingChips, 'Starting chips', 0, 100000, 100),
     betWindow: num(body.betWindow, 'Betting window', 0, 3600, 60),
     kingStreak: num(body.kingStreak, 'Wins in a row for a crown', 2, 10, 3),
-    crownChips: num(body.crownChips, 'Crown bonus chips', 0, 100000, 25),
   };
 }
 
 host.post('/events', async (req, res) => {
   const f = eventFields(req.body);
   const { rows } = await q(
-    `INSERT INTO events (name, venue, starts_at, round_minutes, starting_chips, bet_window_seconds, king_streak, crown_chips, created_by)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id`,
-    [f.name, f.venue, f.startsAt, f.roundMinutes, f.startingChips, f.betWindow, f.kingStreak, f.crownChips, req.user.id]);
+    `INSERT INTO events (name, venue, starts_at, round_minutes, starting_chips, bet_window_seconds, king_streak, created_by)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id`,
+    [f.name, f.venue, f.startsAt, f.roundMinutes, f.startingChips, f.betWindow, f.kingStreak, req.user.id]);
   res.json({ ok: true, id: rows[0].id });
 });
 
 host.post('/events/:id/edit', async (req, res) => {
   const id = int(req.params.id);
   const f = eventFields(req.body);
-  await q(`UPDATE events SET name = $2, venue = $3, starts_at = $4, round_minutes = $5, starting_chips = $6, bet_window_seconds = $7, king_streak = $8, crown_chips = $9 WHERE id = $1`,
-    [id, f.name, f.venue, f.startsAt, f.roundMinutes, f.startingChips, f.betWindow, f.kingStreak, f.crownChips]);
+  await q(`UPDATE events SET name = $2, venue = $3, starts_at = $4, round_minutes = $5, starting_chips = $6, bet_window_seconds = $7, king_streak = $8 WHERE id = $1`,
+    [id, f.name, f.venue, f.startsAt, f.roundMinutes, f.startingChips, f.betWindow, f.kingStreak]);
   touch(id);
   res.json({ ok: true });
 });
@@ -617,11 +624,19 @@ host.post('/events/:id/finish', async (req, res) => {
     if (active.rowCount) throw bad('Score the round in progress before ending the event.', 409);
     const r = await c.query(`UPDATE events SET status = 'finished', finished_at = now() WHERE id = $1 AND status = 'live' RETURNING starting_chips`, [id]);
     if (!r.rowCount) throw bad('This event is not running.', 409);
+    const award = async (kind, reason, entries) => {
+      for (const b of rankBonus(entries)) {
+        await c.query('INSERT INTO event_bonuses (event_id, kind, entrant_id, reason, place, points) VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING', [id, kind, b.id, reason, b.place, b.points]);
+      }
+    };
     // Chip bonus: the top three chip holders who finished ahead of where they started get 3, 2 and 1 ranking points.
-    const ahead = await c.query('SELECT user_id AS id, chips FROM event_players WHERE event_id = $1 AND NOT removed AND chips > $2', [id, r.rows[0].starting_chips]);
-    for (const b of rankChips(ahead.rows)) {
-      await c.query(`INSERT INTO event_bonuses (event_id, kind, entrant_id, reason, place, points) VALUES ($1, 'solo', $2, 'chips', $3, $4) ON CONFLICT DO NOTHING`, [id, b.id, b.place, b.points]);
-    }
+    const ahead = await c.query('SELECT user_id AS id, chips AS score FROM event_players WHERE event_id = $1 AND NOT removed AND chips > $2', [id, r.rows[0].starting_chips]);
+    await award('solo', 'chips', ahead.rows);
+    // Crown Coin bonus: the same 3, 2 and 1 for the top three coin holders, for players and for teams.
+    const coins = await c.query(
+      `SELECT kind, CASE WHEN winner = 'a' THEN a_id ELSE b_id END AS id, sum(coins) AS score
+         FROM matches WHERE event_id = $1 AND status = 'confirmed' AND coins > 0 GROUP BY 1, 2`, [id]);
+    for (const kind of ['solo', 'team']) await award(kind, 'coins', coins.rows.filter((x) => x.kind === kind));
     await c.query('DELETE FROM hills WHERE event_id = $1', [id]);
     await c.query('DELETE FROM hill_line WHERE event_id = $1', [id]);
   });

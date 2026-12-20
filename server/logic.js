@@ -36,16 +36,21 @@ export function rankRound(entries) {
   });
 }
 
+// Crown Coins: 1 for every win on a winner-stays-on game, plus 2 more for the win
+// that completes a full run and earns the crown.
+export const COINS_PER_HILL_WIN = 1;
+export const COINS_FOR_CROWN = 2;
+
 /**
- * End-of-night chip bonus. entries: [{ id, chips }], already limited to players who
- * finished with more chips than they started with. Most chips first, ties share a place,
- * and the top three places earn 3, 2 and 1 ranking points.
+ * End-of-night bonus for a side score (chips, Crown Coins). entries: [{ id, score }].
+ * Highest score first, ties share a place, and the top three places earn 3, 2 and 1
+ * ranking points.
  */
-export function rankChips(entries) {
-  const sorted = [...entries].sort((x, y) => y.chips - x.chips || x.id - y.id);
+export function rankBonus(entries) {
+  const sorted = [...entries].sort((x, y) => y.score - x.score || x.id - y.id);
   let place = 0;
   return sorted.map((e, i) => {
-    if (!sorted[i - 1] || sorted[i - 1].chips !== e.chips) place = i + 1;
+    if (!sorted[i - 1] || sorted[i - 1].score !== e.score) place = i + 1;
     return { ...e, place, points: PLACE_POINTS[place] || 0 };
   }).filter((e) => e.points > 0);
 }
