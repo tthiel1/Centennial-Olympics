@@ -1,0 +1,20 @@
+{
+  "name": "centennial-olympics",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Live scoring, rankings and chip betting for Centennial Games event nights",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node server/index.js",
+    "dev": "node --watch server/index.js",
+    "simulate": "node scripts/simulate.js"
+  },
+  "dependencies": {
+    "express": "^5.3.0",
+    "pg": "^8.23.1",
+    "qrcode": "^1.5.4"
+  }
+}
