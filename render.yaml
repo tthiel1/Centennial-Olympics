@@ -1,12 +1,15 @@
 # Render Blueprint: one web service plus its Postgres database.
 # In Render choose New > Blueprint, pick this repository, and it creates both.
 #
-# No "plan" is set, so Render uses its smallest paid sizes. Keep the web service
-# on a paid size: free web services go to sleep after 15 idle minutes and take
-# about a minute to wake, and free databases are deleted after 30 days.
+# Both are on Render's FREE plan while the site is being set up. Free has limits:
+#   - the web service goes to sleep after 15 idle minutes and takes about a minute to wake
+#   - the database is deleted 30 days after it is created (accounts, MMR and results with it)
+# Before running real events, change both "plan: free" lines below to a paid size
+# (remove the line to get Render's smallest paid size), or upgrade in the Render dashboard.
 
 databases:
   - name: centennial-olympics-db
+    plan: free
     region: virginia
     databaseName: centennial
     user: centennial
@@ -15,11 +18,12 @@ services:
   - type: web
     name: centennial-olympics
     runtime: node
+    plan: free
     region: virginia
     buildCommand: npm ci
     startCommand: npm start
     healthCheckPath: /healthz
-    numInstances: 1   # live updates are held in memory, so run exactly one instance
+    # Run exactly one instance (the default): live updates are held in the server's memory.
     envVars:
       - key: NODE_ENV
         value: production

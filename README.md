@@ -56,6 +56,10 @@ The scoring rules themselves live in `server/logic.js`.
 Run one instance only. Live updates are pushed from the server's memory, so a second
 instance would not see the first one's changes.
 
+The blueprint starts both on Render's free plan for setup and testing. On free, the
+site sleeps after 15 idle minutes (about a minute to wake) and the database is deleted
+30 days after it is created. Upgrade both before running real events.
+
 ## Run it on your computer
 
 Needs Node 20 or newer and Postgres.
