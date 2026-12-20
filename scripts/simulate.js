@@ -88,7 +88,7 @@ const run = async () => {
   await fails(players[0].call('/host/events'), 403, 'players cannot reach host tools');
 
   // games, teams, event
-  for (const [name, mode] of [['Bucket Golf', 'either'], ['Cornhole', 'team'], ['Mini Golf', 'solo']]) await host.call('/host/games', { name, mode });
+  for (const [name, mode, king] of [['Bucket Golf', 'either'], ['Cornhole', 'team'], ['Mini Golf', 'solo'], ['Sling Puck', 'solo', true]]) await host.call('/host/games', { name, mode, king: !!king });
   const games = (await host.call('/games')).games;
   const G = Object.fromEntries(games.map((g) => [g.slug, g]));
   ok(G['bucket-golf'] && G.cornhole && G['mini-golf'], 'games created with stable slugs');
@@ -228,12 +228,50 @@ const run = async () => {
   const t3m = await tm(players[0], teamIds[0], teamIds[2]);
   await players[5].call(`/matches/${t3m}/report`, { winner: 'a' });
   await live.until((x) => x.feed.some((f) => f.id === t3m));
+
+  // ---------- king of the hill (winner stays on, three in a row earns a crown) ----------
+  const K = G['sling-puck'].id;
+  const [k0, k1, k2, k3, k4, k5] = rest;
+  const hill = () => live.snap.hills.find((x) => x.game === K);
+  const kstart = async (a, b) => (await a.call(`/events/${eventId}/matches`, { gameId: K, kind: 'solo', opponentId: b.id })).matchId;
+  const concede = async (id, loser, winnerSide) => { await loser.call(`/matches/${id}/report`, { winner: winnerSide }); await live.until((x) => !x.matches.some((m) => m.id === id)); };
+  const lineUp = (p) => p.call(`/events/${eventId}/hills/${K}/line`, { kind: 'solo' });
+  let km = await kstart(k0, k1);
+  await fails(kstart(k2, k3), 409, 'one game at a time on a winner-stays-on game');
+  await lineUp(k2); await lineUp(k3);
+  await concede(km, k1, 'a');
+  await live.until(() => hill()?.king === k0.id);
+  eq([hill().streak, hill().line.map((l) => l[1])], [1, [k2.id, k3.id]], 'the winner takes the hill and the line waits in order');
+  await fails(kstart(k4, k5), 409, 'nobody else can play there while a king holds the hill');
+  await fails(kstart(k3, k0), 409, 'the challenger has to be first in line');
+  await fails(lineUp(k0), 409, 'the king cannot join the line');
+  km = await kstart(k2, k0); // the challenger starts it; the king is side b
+  await concede(km, k2, 'b');
+  await live.until(() => hill()?.streak === 2);
+  eq(hill().line.map((l) => l[1]), [k3.id], 'a challenger leaves the line when their game starts');
+  const chipsBefore = pl(k0).chips;
+  km = await kstart(k0, k3); // the king can also start it against whoever is next
+  await concede(km, k3, 'a');
+  await live.until((x) => !x.hills.some((h) => h.game === K));
+  eq(pl(k0).chips, chipsBefore + 25, 'three in a row pays the crown chips');
+  eq(pl(k0).crowns, 1, 'the crown is counted');
+  ok(live.snap.feed.find((f) => f.id === km)?.crown, 'the crowning win is marked in the results');
+  km = await kstart(k4, k5); // the hill is open again
+  await concede(km, k4, 'b');
+  await live.until(() => hill()?.king === k5.id);
+  await fails(k4.call(`/events/${eventId}/hills/${K}/step-down`, {}), 403, 'only the king can step down');
+  await k5.call(`/events/${eventId}/hills/${K}/step-down`, {});
+  await live.until((x) => !x.hills.some((h) => h.game === K));
+  km = await kstart(k1, k2); await concede(km, k2, 'a'); await lineUp(k3);
+  await live.until(() => hill()?.line.length === 1);
+
   await host.call(`/host/rounds/${live.snap.round.id}/stop-clock`, {});
   await live.until((x) => x.round.endsAt <= x.now);
   await fails(tm(players[2], teamIds[1], teamIds[3]), 400, 'no new games after the clock stops');
   await host.call(`/host/rounds/${live.snap.round.id}/score`, {});
   await live.until((x) => x.round.status === 'final' && x.round.n === 2);
   s = live.snap;
+  eq(s.hills, [], 'hills and lines reset when a round is scored');
   const team = (id) => s.teams.find((t) => t.id === id);
   eq([team(teamIds[0]).pts, team(teamIds[2]).pts, team(teamIds[1]).pts, team(teamIds[3]).pts], [3, 2, 0, 0], 'team round: 2-0 is first, 1-1 is second, winless teams score nothing');
   ok(team(teamIds[0]).mmr > 1000 && team(teamIds[3]).mmr < 1000, 'teams have their own MMR');
@@ -243,14 +281,21 @@ const run = async () => {
   eq(s.teams.reduce((n, t) => n + t.mmr, 0), 1000 * s.teams.length, 'team MMR is zero-sum');
   let net = 0;
   for (const p of players) for (const b of (await p.call(`/events/${eventId}/my-bets`)).bets) net += b.status === 'won' ? b.payout - b.amount : b.status === 'lost' ? -b.amount : 0;
-  eq(s.players.reduce((n, p) => n + p.chips, 0), 100 * PLAYERS + net, 'chips on the board match every bet won and lost');
+  eq(s.players.reduce((n, p) => n + p.chips, 0), 100 * PLAYERS + net + 25, 'chips on the board match every bet won and lost, plus one crown');
 
   // ---------- wrap up ----------
   await host.call(`/host/events/${eventId}/players/${players.at(-1).id}/remove`, {});
   await live.until((x) => x.players.length === PLAYERS - 1);
   await fails(players.at(-1).call(`/events/${eventId}/join`, {}), 403, 'a removed player cannot rejoin by themselves');
+  const atEnd = live.snap.players;
+  const richest = [...atEnd].sort((a, b) => b.chips - a.chips)[0];
   await host.call(`/host/events/${eventId}/finish`, {});
   await live.until((x) => x.event.status === 'finished');
+  const bonus = live.snap.chipBonus;
+  ok(richest.chips > 100 && bonus[0][0] === richest.id && bonus[0][2] === 3, 'the top chip holder gets 3 bonus points when the event ends');
+  eq(pl(richest).pts, richest.pts + 3, 'the chip bonus is added to their ranking points');
+  ok(bonus.length <= 3 || bonus.filter((b) => b[1] === 1).length > 1, 'only the top three chip places score');
+  ok(bonus.every((b) => atEnd.find((p) => p.id === b[0]).chips > 100), 'only players who finished ahead get a chip bonus');
   const hub = await host.call('/hub');
   const past = hub.past.find((e) => e.id === eventId);
   ok(past?.champs.solo && past.champs.team, 'finished event shows its winners on the home page');

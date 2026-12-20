@@ -35,3 +35,17 @@ export function rankRound(entries) {
     return { ...e, place, points: e.wins > 0 ? PLACE_POINTS[place] || 0 : 0 };
   });
 }
+
+/**
+ * End-of-night chip bonus. entries: [{ id, chips }], already limited to players who
+ * finished with more chips than they started with. Most chips first, ties share a place,
+ * and the top three places earn 3, 2 and 1 ranking points.
+ */
+export function rankChips(entries) {
+  const sorted = [...entries].sort((x, y) => y.chips - x.chips || x.id - y.id);
+  let place = 0;
+  return sorted.map((e, i) => {
+    if (!sorted[i - 1] || sorted[i - 1].chips !== e.chips) place = i + 1;
+    return { ...e, place, points: PLACE_POINTS[place] || 0 };
+  }).filter((e) => e.points > 0);
+}

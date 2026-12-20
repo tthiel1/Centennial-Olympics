@@ -36,6 +36,11 @@ export function viewHostHome() {
         <label>Starting chips<input id="ev-chips" name="startingChips" type="number" min="0" value="100" inputmode="numeric"></label>
         <label>Betting window, seconds<input id="ev-bet" name="betWindow" type="number" min="0" value="60" inputmode="numeric"></label>
       </div>
+      <div class="row2">
+        <label>Winner stays on: wins in a row for a crown<input id="ev-king" name="kingStreak" type="number" min="2" max="10" value="3" inputmode="numeric"></label>
+        <label>Chips paid for a crown<input id="ev-crown" name="crownChips" type="number" min="0" value="25" inputmode="numeric"></label>
+      </div>
+      <p class="hint">When the event ends, the top three chip holders who finished ahead get 3, 2 and 1 bonus points.</p>
       <button class="btn primary">Create event</button>
     </form>
   </main>`;
@@ -83,8 +88,12 @@ export function viewHostEvent() {
           <button class="btn" data-act="host-resolve" data-id="${m.id}" data-outcome="cancel">Call it off</button>
         </div></li>`)}</ul>` : h`<p class="empty">Nothing waiting. Every game in play has a result.</p>`}` : ''}
 
+    ${s.hills.length ? h`<h2>Winner stays on</h2><ul class="list">${s.hills.map((x) => h`<li>
+        <span><strong>${gameName(x.game)}</strong><small>${x.king !== null ? `${nameOf(x.kind, x.king)} has won ${x.streak} in a row` : 'Nobody holds it'}, ${x.line.length} in line</small></span>
+        <button class="btn" data-act="host-clear-hill" data-game="${x.game}">Clear</button></li>`)}</ul>` : ''}
+
     <h2>Leaders</h2>
-    ${top.length ? h`<ol class="list">${top.map((p) => h`<li><span><strong>${p.name}</strong><small>${p.w}–${p.l} tonight, ${p.chips} chips</small></span><b>${p.pts} pts</b></li>`)}</ol>` : h`<p class="empty">No players yet.</p>`}
+    ${top.length ? h`<ol class="list">${top.map((p) => h`<li><span><strong>${p.name}</strong><small>${p.w}–${p.l} tonight, ${p.chips} chips${p.crowns ? `, ${p.crowns} ${p.crowns === 1 ? 'crown' : 'crowns'}` : ''}</small></span><b>${p.pts} pts</b></li>`)}</ol>` : h`<p class="empty">No players yet.</p>`}
 
     <h2>Get people in</h2>
     <div class="join-box">
@@ -108,6 +117,7 @@ export function viewHostGames() {
     <form class="form inline no-print" data-form="game-create">
       <label>Game name<input id="game-name" name="name" required maxlength="40" placeholder="Bucket Golf"></label>
       <label>Played as<select id="game-mode" name="mode"><option value="either">One v one or teams</option><option value="solo">One v one only</option><option value="team">Teams only</option></select></label>
+      <label class="check"><input id="game-king" name="king" type="checkbox"> Winner stays on (king of the hill)</label>
       <button class="btn primary">Add game</button>
     </form>
     ${!games ? h`<p class="empty">Loading…</p>` : games.length ? h`
@@ -115,13 +125,14 @@ export function viewHostGames() {
       <ul class="qr-grid">${games.map((g) => h`<li class="${g.active ? '' : 'off'}">
         <img src="/api/games/${g.slug}/qr.svg" alt="QR code for ${g.name}" width="200" height="200">
         <div class="qr-name">${g.name}</div>
-        <div class="qr-hint">Scan to play or report a result</div>
+        <div class="qr-hint">${g.king ? 'Winner stays on. Scan to play or get in line' : 'Scan to play or report a result'}</div>
         <form class="form no-print" data-form="game-edit" data-id="${g.id}">
           <label>Name<input id="g-name-${g.id}" name="name" value="${g.name}" maxlength="40" required></label>
           <label>Played as<select id="g-mode-${g.id}" name="mode">
             <option value="either" ${g.mode === 'either' ? 'selected' : ''}>One v one or teams</option>
             <option value="solo" ${g.mode === 'solo' ? 'selected' : ''}>One v one only</option>
             <option value="team" ${g.mode === 'team' ? 'selected' : ''}>Teams only</option></select></label>
+          <label class="check"><input id="g-king-${g.id}" name="king" type="checkbox" ${g.king ? 'checked' : ''}> Winner stays on (king of the hill)</label>
           <label class="check"><input id="g-active-${g.id}" name="active" type="checkbox" ${g.active ? 'checked' : ''}> Available at events</label>
           <button class="btn">Save changes</button>
         </form></li>`)}</ul>` : h`<p class="empty">No games yet. Add the first one above.</p>`}

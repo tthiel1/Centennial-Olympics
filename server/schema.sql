@@ -135,3 +135,42 @@ CREATE TABLE IF NOT EXISTS round_results (
   PRIMARY KEY (round_id, kind, entrant_id)
 );
 CREATE INDEX IF NOT EXISTS round_results_event ON round_results(event_id);
+
+-- ---------- added after first release (safe to re-run) ----------
+
+-- King of the hill: on a game with king_mode, the winner stays on.
+ALTER TABLE games   ADD COLUMN IF NOT EXISTS king_mode   BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE events  ADD COLUMN IF NOT EXISTS king_streak INTEGER NOT NULL DEFAULT 3;   -- wins in a row that earn a crown
+ALTER TABLE events  ADD COLUMN IF NOT EXISTS crown_chips INTEGER NOT NULL DEFAULT 25;  -- chips paid for a crown
+ALTER TABLE matches ADD COLUMN IF NOT EXISTS crown       BOOLEAN NOT NULL DEFAULT false; -- this win completed a full run
+
+-- Who holds each hill right now. No row means nobody does.
+CREATE TABLE IF NOT EXISTS hills (
+  event_id INTEGER NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+  game_id  INTEGER NOT NULL REFERENCES games(id) ON DELETE CASCADE,
+  kind     TEXT NOT NULL CHECK (kind IN ('solo','team')),
+  king_id  INTEGER NOT NULL,
+  streak   INTEGER NOT NULL DEFAULT 1,
+  PRIMARY KEY (event_id, game_id)
+);
+
+-- The line of challengers waiting for each hill.
+CREATE TABLE IF NOT EXISTS hill_line (
+  event_id   INTEGER NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+  game_id    INTEGER NOT NULL REFERENCES games(id) ON DELETE CASCADE,
+  kind       TEXT NOT NULL CHECK (kind IN ('solo','team')),
+  entrant_id INTEGER NOT NULL,
+  joined_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (event_id, game_id, kind, entrant_id)
+);
+
+-- Ranking points awarded outside of rounds (the end-of-night chip bonus).
+CREATE TABLE IF NOT EXISTS event_bonuses (
+  event_id   INTEGER NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+  kind       TEXT NOT NULL CHECK (kind IN ('solo','team')),
+  entrant_id INTEGER NOT NULL,
+  reason     TEXT NOT NULL,
+  place      INTEGER NOT NULL,
+  points     INTEGER NOT NULL,
+  PRIMARY KEY (event_id, kind, entrant_id, reason)
+);

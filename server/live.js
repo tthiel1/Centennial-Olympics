@@ -18,8 +18,8 @@ function room(eventId) {
 }
 
 export async function buildSnapshot(eventId) {
-  const [ev, rounds, players, teams, confirmed, active, bets, feed, games, results] = await Promise.all([
-    q('SELECT id, name, venue, starts_at, status, round_minutes, starting_chips, bet_window_seconds FROM events WHERE id = $1', [eventId]),
+  const [ev, rounds, players, teams, confirmed, active, bets, feed, games, results, hills, line, bonuses] = await Promise.all([
+    q('SELECT id, name, venue, starts_at, status, round_minutes, starting_chips, bet_window_seconds, king_streak, crown_chips FROM events WHERE id = $1', [eventId]),
     q('SELECT id, number, status, started_at, ends_at FROM rounds WHERE event_id = $1 ORDER BY number', [eventId]),
     q(`SELECT u.id, u.username, u.mmr, u.is_host, ep.chips
          FROM event_players ep JOIN users u ON u.id = ep.user_id
@@ -29,14 +29,17 @@ export async function buildSnapshot(eventId) {
         WHERE t.id IN (SELECT tm2.team_id FROM team_members tm2
                          JOIN event_players ep ON ep.user_id = tm2.user_id AND ep.event_id = $1 AND NOT ep.removed)
         GROUP BY t.id ORDER BY t.name_lower`, [eventId]),
-    q(`SELECT kind, round_id, a_id, b_id, winner FROM matches WHERE event_id = $1 AND status = 'confirmed'`, [eventId]),
+    q(`SELECT kind, round_id, a_id, b_id, winner, crown FROM matches WHERE event_id = $1 AND status = 'confirmed'`, [eventId]),
     q(`SELECT id, game_id, kind, a_id, b_id, status, winner, reported_side, created_at, bets_close_at
          FROM matches WHERE event_id = $1 AND status IN ('open','reported','disputed') ORDER BY created_at`, [eventId]),
     q(`SELECT match_id, user_id, side, amount, multiplier FROM bets WHERE event_id = $1 AND status = 'open'`, [eventId]),
-    q(`SELECT id, game_id, kind, a_id, b_id, winner, a_delta, b_delta, resolved_at
+    q(`SELECT id, game_id, kind, a_id, b_id, winner, a_delta, b_delta, resolved_at, crown
          FROM matches WHERE event_id = $1 AND status = 'confirmed' ORDER BY resolved_at DESC LIMIT 12`, [eventId]),
-    q('SELECT id, slug, name, mode FROM games WHERE active ORDER BY name'),
+    q('SELECT id, slug, name, mode, king_mode FROM games WHERE active ORDER BY name'),
     q('SELECT round_id, kind, entrant_id, wins, place, points FROM round_results WHERE event_id = $1', [eventId]),
+    q('SELECT game_id, kind, king_id, streak FROM hills WHERE event_id = $1', [eventId]),
+    q('SELECT game_id, kind, entrant_id FROM hill_line WHERE event_id = $1 ORDER BY joined_at, entrant_id', [eventId]),
+    q(`SELECT kind, entrant_id, place, points FROM event_bonuses WHERE event_id = $1 AND reason = 'chips' ORDER BY place, entrant_id`, [eventId]),
   ]);
   if (!ev.rows[0]) return null;
   const e = ev.rows[0];
@@ -47,7 +50,7 @@ export async function buildSnapshot(eventId) {
   const tally = { solo: new Map(), team: new Map() };
   const bump = (kind, id, won, inRound) => {
     const m = tally[kind];
-    const t = m.get(id) || { w: 0, l: 0, rw: 0, rl: 0, pts: 0 };
+    const t = m.get(id) || { w: 0, l: 0, rw: 0, rl: 0, pts: 0, crowns: 0 };
     if (won) { t.w++; if (inRound) t.rw++; } else { t.l++; if (inRound) t.rl++; }
     m.set(id, t);
   };
@@ -55,14 +58,15 @@ export async function buildSnapshot(eventId) {
     const inRound = m.round_id === liveRoundId;
     bump(m.kind, m.a_id, m.winner === 'a', inRound);
     bump(m.kind, m.b_id, m.winner === 'b', inRound);
+    if (m.crown) tally[m.kind].get(m.winner === 'a' ? m.a_id : m.b_id).crowns++;
   }
-  for (const r of results.rows) {
+  for (const r of [...results.rows, ...bonuses.rows]) {
     const m = tally[r.kind];
-    const t = m.get(r.entrant_id) || { w: 0, l: 0, rw: 0, rl: 0, pts: 0 };
+    const t = m.get(r.entrant_id) || { w: 0, l: 0, rw: 0, rl: 0, pts: 0, crowns: 0 };
     t.pts += r.points;
     m.set(r.entrant_id, t);
   }
-  const zero = { w: 0, l: 0, rw: 0, rl: 0, pts: 0 };
+  const zero = { w: 0, l: 0, rw: 0, rl: 0, pts: 0, crowns: 0 };
   const mmrOf = { solo: new Map(players.rows.map((p) => [p.id, p.mmr])), team: new Map(teams.rows.map((t) => [t.id, t.mmr])) };
 
   const roundNumber = new Map(rounds.rows.map((r) => [r.id, r.number]));
@@ -78,6 +82,7 @@ export async function buildSnapshot(eventId) {
     event: {
       id: e.id, name: e.name, venue: e.venue, status: e.status, startsAt: e.starts_at ? +e.starts_at : null,
       roundMinutes: e.round_minutes, startingChips: e.starting_chips, betWindow: e.bet_window_seconds,
+      kingStreak: e.king_streak, crownChips: e.crown_chips,
     },
     round: lastRound && { id: lastRound.id, n: lastRound.number, status: lastRound.status, endsAt: +lastRound.ends_at },
     podiums,
@@ -92,8 +97,17 @@ export async function buildSnapshot(eventId) {
       };
     }),
     bets: bets.rows.map((b) => [b.match_id, b.user_id, b.side, b.amount, b.multiplier]),
-    feed: feed.rows.map((m) => ({ id: m.id, game: m.game_id, kind: m.kind, a: m.a_id, b: m.b_id, winner: m.winner, da: m.a_delta, db: m.b_delta, at: +m.resolved_at })),
-    games: games.rows,
+    feed: feed.rows.map((m) => ({ id: m.id, game: m.game_id, kind: m.kind, a: m.a_id, b: m.b_id, winner: m.winner, da: m.a_delta, db: m.b_delta, at: +m.resolved_at, crown: m.crown })),
+    games: games.rows.map((g) => ({ id: g.id, slug: g.slug, name: g.name, mode: g.mode, king: g.king_mode })),
+    // One entry per king-of-the-hill game that has a king or a line. line: [[kind, entrantId], ...] front first.
+    hills: games.rows.filter((g) => g.king_mode).map((g) => {
+      const hill = hills.rows.find((x) => x.game_id === g.id);
+      return {
+        game: g.id, kind: hill?.kind ?? null, king: hill?.king_id ?? null, streak: hill?.streak ?? 0,
+        line: line.rows.filter((x) => x.game_id === g.id).map((x) => [x.kind, x.entrant_id]),
+      };
+    }).filter((x) => x.king !== null || x.line.length),
+    chipBonus: bonuses.rows.map((b) => [b.entrant_id, b.place, b.points]),
     roundCount: roundNumber.size,
   };
 }

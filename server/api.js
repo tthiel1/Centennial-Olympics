@@ -6,7 +6,7 @@ import {
   bad, hashPassword, verifyPassword, startSession, endSession, endOtherSessions,
   clearSessionCache, requireUser, requireHost, rateLimit,
 } from './auth.js';
-import { mmrDeltas, payoutMultiplier, rankRound } from './logic.js';
+import { mmrDeltas, payoutMultiplier, rankRound, rankChips } from './logic.js';
 import { touch, currentJson, subscribe } from './live.js';
 
 export const api = Router();
@@ -70,7 +70,67 @@ async function settle(c, m, winner, byUserId) {
   await c.query(
     `UPDATE event_players ep SET chips = ep.chips + b.payout
        FROM bets b WHERE b.match_id = $1 AND b.status = 'won' AND ep.event_id = b.event_id AND ep.user_id = b.user_id`, [m.id]);
+  await hillAfterResult(c, m, winner);
   if (m.kind === 'solo') clearSessionCache(); // cached users carry MMR
+}
+
+const entrantName = async (c, kind, id) =>
+  (await c.query(kind === 'solo' ? 'SELECT username AS name FROM users WHERE id = $1' : 'SELECT name FROM teams WHERE id = $1', [id])).rows[0]?.name || 'They';
+
+/**
+ * King of the hill. After a result on a winner-stays-on game:
+ *  - the king wins: their run grows; at the event's run length they earn a crown
+ *    (bonus chips) and step off so the hill opens up
+ *  - the challenger wins, or nobody held the hill: the winner is the new king on 1
+ * A late result that does not involve the current king leaves the hill alone.
+ */
+async function hillAfterResult(c, m, winner) {
+  const game = (await c.query('SELECT king_mode FROM games WHERE id = $1', [m.game_id])).rows[0];
+  if (!game?.king_mode) return;
+  const ev = (await c.query('SELECT king_streak, crown_chips FROM events WHERE id = $1', [m.event_id])).rows[0];
+  const hill = (await c.query('SELECT kind, king_id, streak FROM hills WHERE event_id = $1 AND game_id = $2 FOR UPDATE', [m.event_id, m.game_id])).rows[0];
+  const winId = winner === 'a' ? m.a_id : m.b_id, loseId = winner === 'a' ? m.b_id : m.a_id;
+  const holds = (id) => hill && hill.kind === m.kind && hill.king_id === id;
+  if (holds(winId)) {
+    if (hill.streak + 1 < ev.king_streak) {
+      await c.query('UPDATE hills SET streak = streak + 1 WHERE event_id = $1 AND game_id = $2', [m.event_id, m.game_id]);
+      return;
+    }
+    await c.query('DELETE FROM hills WHERE event_id = $1 AND game_id = $2', [m.event_id, m.game_id]);
+    await c.query('UPDATE matches SET crown = true WHERE id = $1', [m.id]);
+    if (m.kind === 'solo') {
+      await c.query('UPDATE event_players SET chips = chips + $3 WHERE event_id = $1 AND user_id = $2 AND NOT removed', [m.event_id, winId, ev.crown_chips]);
+    } else { // every team mate who is at the event gets the chips
+      await c.query(
+        `UPDATE event_players ep SET chips = ep.chips + $3 FROM team_members tm
+          WHERE tm.team_id = $2 AND ep.user_id = tm.user_id AND ep.event_id = $1 AND NOT ep.removed`, [m.event_id, winId, ev.crown_chips]);
+    }
+  } else if (!hill || holds(loseId)) {
+    await c.query(
+      `INSERT INTO hills (event_id, game_id, kind, king_id, streak) VALUES ($1, $2, $3, $4, 1)
+       ON CONFLICT (event_id, game_id) DO UPDATE SET kind = EXCLUDED.kind, king_id = EXCLUDED.king_id, streak = 1`,
+      [m.event_id, m.game_id, m.kind, winId]);
+    await c.query('DELETE FROM hill_line WHERE event_id = $1 AND game_id = $2 AND kind = $3 AND entrant_id = $4', [m.event_id, m.game_id, m.kind, winId]);
+  }
+}
+
+/** Winner-stays-on rules for starting a game. Throws if this pairing is not allowed right now. */
+async function checkHill(c, eventId, gameId, kind, aId, bId) {
+  const playing = await c.query(`SELECT 1 FROM matches WHERE event_id = $1 AND game_id = $2 AND status IN ('open','reported') LIMIT 1`, [eventId, gameId]);
+  if (playing.rowCount) throw bad('A game is already in play here, and the winner stays on. Get in line to play them.', 409);
+  const hill = (await c.query('SELECT kind, king_id FROM hills WHERE event_id = $1 AND game_id = $2', [eventId, gameId])).rows[0];
+  const front = (await c.query('SELECT kind, entrant_id FROM hill_line WHERE event_id = $1 AND game_id = $2 ORDER BY joined_at, entrant_id LIMIT 1', [eventId, gameId])).rows[0];
+  const isFront = (id) => front && front.kind === kind && front.entrant_id === id;
+  if (hill) {
+    if (hill.kind !== kind) throw bad(hill.kind === 'team' ? 'A team holds this hill right now, so it is team games only.' : 'This hill is one against one right now.', 409);
+    if (hill.king_id !== aId && hill.king_id !== bId) {
+      throw bad(`Winner stays on here. ${await entrantName(c, kind, hill.king_id)} holds the hill, so challenge them or get in line.`, 409);
+    }
+    const challenger = hill.king_id === aId ? bId : aId;
+    if (front && !isFront(challenger)) throw bad(`${await entrantName(c, front.kind, front.entrant_id)} is next in line for this game.`, 409);
+  } else if (front && !isFront(aId) && !isFront(bId)) {
+    throw bad(`${await entrantName(c, front.kind, front.entrant_id)} is first in line for this game.`, 409);
+  }
 }
 
 /** Call a match off and hand every bet back. */
@@ -200,7 +260,9 @@ api.get('/hub', async (_req, res) => {
               CASE WHEN s.kind = 'solo' THEN (SELECT username FROM users WHERE id = s.entrant_id)
                    ELSE (SELECT name FROM teams WHERE id = s.entrant_id) END AS name
          FROM (SELECT event_id, kind, entrant_id, sum(points) AS pts, sum(wins) AS wins
-                 FROM round_results GROUP BY 1, 2, 3) s
+                 FROM (SELECT event_id, kind, entrant_id, points, wins FROM round_results
+                       UNION ALL SELECT event_id, kind, entrant_id, points, 0 FROM event_bonuses) x
+                GROUP BY 1, 2, 3) s
          JOIN events e ON e.id = s.event_id AND e.status = 'finished'
         WHERE s.pts > 0
         ORDER BY s.event_id, s.kind, s.pts DESC, s.wins DESC`),
@@ -220,8 +282,8 @@ api.get('/hub', async (_req, res) => {
 // ---------- games and QR codes ----------
 
 api.get('/games', async (_req, res) => {
-  const { rows } = await q('SELECT id, slug, name, mode, active FROM games ORDER BY active DESC, name');
-  res.json({ games: rows });
+  const { rows } = await q('SELECT id, slug, name, mode, active, king_mode FROM games ORDER BY active DESC, name');
+  res.json({ games: rows.map((g) => ({ id: g.id, slug: g.slug, name: g.name, mode: g.mode, active: g.active, king: g.king_mode })) });
 });
 
 /** A scanned game code lands here: which game is it, and which event is this player in? */
@@ -283,7 +345,7 @@ api.post('/events/:id/matches', requireUser, async (req, res) => {
     const round = (await c.query(`SELECT id, ends_at FROM rounds WHERE event_id = $1 AND status = 'active' ORDER BY number DESC LIMIT 1`, [eventId])).rows[0];
     if (!round) throw bad('No round is running. Wait for the host to start the next one.');
     if (round.ends_at <= new Date()) throw bad('Time is up for this round. Finish the games already in play.');
-    const game = (await c.query('SELECT id, mode FROM games WHERE id = $1 AND active', [gameId])).rows[0];
+    const game = (await c.query('SELECT id, mode, king_mode FROM games WHERE id = $1 AND active', [gameId])).rows[0];
     if (!game) throw bad('That game is not available.');
     if (game.mode !== 'either' && game.mode !== kind) throw bad(game.mode === 'team' ? 'That game is teams only.' : 'That game is one against one only.');
 
@@ -313,6 +375,10 @@ api.post('/events/:id/matches', requireUser, async (req, res) => {
     if (busy.rowCount) {
       const mineBusy = busy.rows[0].a_id === aId || busy.rows[0].b_id === aId;
       throw bad(mineBusy ? 'Finish the game you already have going first.' : 'They are already in a game. Try again when they finish.', 409);
+    }
+    if (game.king_mode) {
+      await checkHill(c, eventId, gameId, kind, aId, bId);
+      await c.query('DELETE FROM hill_line WHERE event_id = $1 AND game_id = $2 AND kind = $3 AND entrant_id IN ($4, $5)', [eventId, gameId, kind, aId, bId]);
     }
     const { rows } = await c.query(
       `INSERT INTO matches (event_id, round_id, game_id, kind, a_id, b_id, started_by, bets_close_at)
@@ -412,6 +478,69 @@ api.post('/matches/:id/bet', requireUser, async (req, res) => {
   res.json({ ok: true });
 });
 
+// ----- king of the hill: the line, and stepping down -----
+
+/** Work out who is acting at a hill: the player themselves, or one of their teams. */
+async function hillEntrant(c, req, eventId) {
+  const kind = req.body.kind === 'team' ? 'team' : 'solo';
+  const joined = await c.query('SELECT 1 FROM event_players WHERE event_id = $1 AND user_id = $2 AND NOT removed', [eventId, req.user.id]);
+  if (!joined.rowCount) throw bad('Join the event first.');
+  if (kind === 'solo') return { kind, id: req.user.id };
+  const id = int(req.body.teamId, 'team');
+  const mine = await c.query('SELECT 1 FROM team_members WHERE team_id = $1 AND user_id = $2', [id, req.user.id]);
+  if (!mine.rowCount) throw bad('You are not on that team.');
+  return { kind, id };
+}
+
+api.post('/events/:id/hills/:gameId/line', requireUser, async (req, res) => {
+  const eventId = int(req.params.id), gameId = int(req.params.gameId, 'game');
+  await tx(async (c) => {
+    await lockEvent(c, eventId);
+    const ev = (await c.query('SELECT status FROM events WHERE id = $1', [eventId])).rows[0];
+    if (ev?.status !== 'live') throw bad('This event is not running right now.');
+    const game = (await c.query('SELECT mode, king_mode FROM games WHERE id = $1 AND active', [gameId])).rows[0];
+    if (!game?.king_mode) throw bad('That game does not have a line.');
+    const me = await hillEntrant(c, req, eventId);
+    if (game.mode !== 'either' && game.mode !== me.kind) throw bad(game.mode === 'team' ? 'That game is teams only.' : 'That game is one against one only.');
+    const hill = (await c.query('SELECT kind, king_id FROM hills WHERE event_id = $1 AND game_id = $2', [eventId, gameId])).rows[0];
+    const front = (await c.query('SELECT kind FROM hill_line WHERE event_id = $1 AND game_id = $2 ORDER BY joined_at LIMIT 1', [eventId, gameId])).rows[0];
+    const lineKind = hill?.kind ?? front?.kind;
+    if (lineKind && lineKind !== me.kind) throw bad(lineKind === 'team' ? 'This hill is team games right now.' : 'This hill is one against one right now.', 409);
+    if (hill && hill.king_id === me.id) throw bad('You hold the hill. The line is for challengers.', 409);
+    await c.query('INSERT INTO hill_line (event_id, game_id, kind, entrant_id) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING', [eventId, gameId, me.kind, me.id]);
+  });
+  touch(eventId);
+  res.json({ ok: true });
+});
+
+api.post('/events/:id/hills/:gameId/leave', requireUser, async (req, res) => {
+  const eventId = int(req.params.id), gameId = int(req.params.gameId, 'game');
+  await tx(async (c) => {
+    const me = await hillEntrant(c, req, eventId);
+    await c.query('DELETE FROM hill_line WHERE event_id = $1 AND game_id = $2 AND kind = $3 AND entrant_id = $4', [eventId, gameId, me.kind, me.id]);
+  });
+  touch(eventId);
+  res.json({ ok: true });
+});
+
+/** The king retires early: the hill opens up, with no crown. */
+api.post('/events/:id/hills/:gameId/step-down', requireUser, async (req, res) => {
+  const eventId = int(req.params.id), gameId = int(req.params.gameId, 'game');
+  await tx(async (c) => {
+    await lockEvent(c, eventId);
+    const hill = (await c.query('SELECT kind, king_id FROM hills WHERE event_id = $1 AND game_id = $2', [eventId, gameId])).rows[0];
+    if (!hill) throw bad('Nobody holds that hill.', 409);
+    const mine = hill.kind === 'solo' ? hill.king_id === req.user.id
+      : (await c.query('SELECT 1 FROM team_members WHERE team_id = $1 AND user_id = $2', [hill.king_id, req.user.id])).rowCount > 0;
+    if (!mine && !req.user.is_host) throw bad('Only the king can step down.', 403);
+    const playing = await c.query(`SELECT 1 FROM matches WHERE event_id = $1 AND game_id = $2 AND status IN ('open','reported') LIMIT 1`, [eventId, gameId]);
+    if (playing.rowCount) throw bad('Finish the game in play first.', 409);
+    await c.query('DELETE FROM hills WHERE event_id = $1 AND game_id = $2', [eventId, gameId]);
+  });
+  touch(eventId);
+  res.json({ ok: true });
+});
+
 api.get('/events/:id/my-bets', requireUser, async (req, res) => {
   const { rows } = await q(
     `SELECT b.id, b.side, b.amount, b.multiplier, b.status, b.payout, m.kind, m.a_id, m.b_id, g.name AS game
@@ -449,23 +578,25 @@ function eventFields(body) {
     roundMinutes: num(body.roundMinutes, 'Round length', 1, 120, 15),
     startingChips: num(body.startingChips, 'Starting chips', 0, 100000, 100),
     betWindow: num(body.betWindow, 'Betting window', 0, 3600, 60),
+    kingStreak: num(body.kingStreak, 'Wins in a row for a crown', 2, 10, 3),
+    crownChips: num(body.crownChips, 'Crown bonus chips', 0, 100000, 25),
   };
 }
 
 host.post('/events', async (req, res) => {
   const f = eventFields(req.body);
   const { rows } = await q(
-    `INSERT INTO events (name, venue, starts_at, round_minutes, starting_chips, bet_window_seconds, created_by)
-     VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`,
-    [f.name, f.venue, f.startsAt, f.roundMinutes, f.startingChips, f.betWindow, req.user.id]);
+    `INSERT INTO events (name, venue, starts_at, round_minutes, starting_chips, bet_window_seconds, king_streak, crown_chips, created_by)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id`,
+    [f.name, f.venue, f.startsAt, f.roundMinutes, f.startingChips, f.betWindow, f.kingStreak, f.crownChips, req.user.id]);
   res.json({ ok: true, id: rows[0].id });
 });
 
 host.post('/events/:id/edit', async (req, res) => {
   const id = int(req.params.id);
   const f = eventFields(req.body);
-  await q(`UPDATE events SET name = $2, venue = $3, starts_at = $4, round_minutes = $5, starting_chips = $6, bet_window_seconds = $7 WHERE id = $1`,
-    [id, f.name, f.venue, f.startsAt, f.roundMinutes, f.startingChips, f.betWindow]);
+  await q(`UPDATE events SET name = $2, venue = $3, starts_at = $4, round_minutes = $5, starting_chips = $6, bet_window_seconds = $7, king_streak = $8, crown_chips = $9 WHERE id = $1`,
+    [id, f.name, f.venue, f.startsAt, f.roundMinutes, f.startingChips, f.betWindow, f.kingStreak, f.crownChips]);
   touch(id);
   res.json({ ok: true });
 });
@@ -484,8 +615,15 @@ host.post('/events/:id/finish', async (req, res) => {
     await lockEvent(c, id);
     const active = await c.query(`SELECT 1 FROM rounds WHERE event_id = $1 AND status = 'active'`, [id]);
     if (active.rowCount) throw bad('Score the round in progress before ending the event.', 409);
-    const r = await c.query(`UPDATE events SET status = 'finished', finished_at = now() WHERE id = $1 AND status = 'live'`, [id]);
+    const r = await c.query(`UPDATE events SET status = 'finished', finished_at = now() WHERE id = $1 AND status = 'live' RETURNING starting_chips`, [id]);
     if (!r.rowCount) throw bad('This event is not running.', 409);
+    // Chip bonus: the top three chip holders who finished ahead of where they started get 3, 2 and 1 ranking points.
+    const ahead = await c.query('SELECT user_id AS id, chips FROM event_players WHERE event_id = $1 AND NOT removed AND chips > $2', [id, r.rows[0].starting_chips]);
+    for (const b of rankChips(ahead.rows)) {
+      await c.query(`INSERT INTO event_bonuses (event_id, kind, entrant_id, reason, place, points) VALUES ($1, 'solo', $2, 'chips', $3, $4) ON CONFLICT DO NOTHING`, [id, b.id, b.place, b.points]);
+    }
+    await c.query('DELETE FROM hills WHERE event_id = $1', [id]);
+    await c.query('DELETE FROM hill_line WHERE event_id = $1', [id]);
   });
   touch(id);
   res.json({ ok: true });
@@ -560,6 +698,9 @@ host.post('/rounds/:id/score', async (req, res) => {
       }
     }
     await c.query(`UPDATE rounds SET status = 'final', finalized_at = now(), ends_at = least(ends_at, now()) WHERE id = $1`, [roundId]);
+    // Every hill starts fresh next round.
+    await c.query('DELETE FROM hills WHERE event_id = $1', [eventId]);
+    await c.query('DELETE FROM hill_line WHERE event_id = $1', [eventId]);
   });
   touch(eventId);
   res.json({ ok: true });
@@ -580,6 +721,15 @@ host.post('/matches/:id/resolve', async (req, res) => {
   res.json({ ok: true });
 });
 
+/** Clear a hill and its line (for when a king wanders off). */
+host.post('/events/:id/hills/:gameId/clear', async (req, res) => {
+  const id = int(req.params.id), gameId = int(req.params.gameId, 'game');
+  await q('DELETE FROM hills WHERE event_id = $1 AND game_id = $2', [id, gameId]);
+  await q('DELETE FROM hill_line WHERE event_id = $1 AND game_id = $2', [id, gameId]);
+  touch(id);
+  res.json({ ok: true });
+});
+
 host.post('/events/:id/players/:uid/remove', async (req, res) => {
   const id = int(req.params.id), uid = int(req.params.uid);
   await q('UPDATE event_players SET removed = $3 WHERE event_id = $1 AND user_id = $2', [id, uid, req.body.removed !== false]);
@@ -592,7 +742,7 @@ host.post('/games', async (req, res) => {
   const mode = ['solo', 'team', 'either'].includes(req.body.mode) ? req.body.mode : 'either';
   let slug = slugify(name);
   for (let i = 2; (await q('SELECT 1 FROM games WHERE slug = $1', [slug])).rowCount; i++) slug = `${slugify(name)}-${i}`;
-  await q('INSERT INTO games (slug, name, mode) VALUES ($1, $2, $3)', [slug, name, mode]);
+  await q('INSERT INTO games (slug, name, mode, king_mode) VALUES ($1, $2, $3, $4)', [slug, name, mode, req.body.king === true]);
   await touchOpenEvents();
   res.json({ ok: true });
 });
@@ -601,7 +751,12 @@ host.post('/games', async (req, res) => {
 host.post('/games/:id/edit', async (req, res) => {
   const name = text(req.body.name, 'Game name', 2, 40);
   const mode = ['solo', 'team', 'either'].includes(req.body.mode) ? req.body.mode : 'either';
-  await q('UPDATE games SET name = $2, mode = $3, active = $4 WHERE id = $1', [int(req.params.id), name, mode, req.body.active !== false]);
+  const id = int(req.params.id);
+  await q('UPDATE games SET name = $2, mode = $3, active = $4, king_mode = $5 WHERE id = $1', [id, name, mode, req.body.active !== false, req.body.king === true]);
+  if (req.body.king !== true) { // turning winner-stays-on off clears any hill and line for it
+    await q('DELETE FROM hills WHERE game_id = $1', [id]);
+    await q('DELETE FROM hill_line WHERE game_id = $1', [id]);
+  }
   await touchOpenEvents();
   res.json({ ok: true });
 });

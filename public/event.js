@@ -78,7 +78,8 @@ function boardTab() {
   if (S.board === 'chips') {
     const list = [...s.players].sort((x, y) => y.chips - x.chips || x.name.localeCompare(y.name));
     rows = list.length ? h`<ol class="board">${list.map((p, i) => h`<li class="${p.id === S.me?.id ? 'me' : ''}">
-        <span class="rank">${i + 1}</span><span class="who">${p.name}</span><span class="pts chips">${p.chips}</span></li>`)}</ol>`
+        <span class="rank">${i + 1}</span><span class="who">${p.name}</span><span class="pts chips">${p.chips}</span></li>`)}</ol>
+        <p class="note pad">${s.chipBonus.length ? 'The top chip holders earned bonus points, shown under Players.' : `When the night ends, the top three chip holders who finished above ${s.event.startingChips} get 3, 2 and 1 bonus points.`}</p>`
       : h`<p class="empty">Nobody has joined yet.</p>`;
   } else {
     const isTeam = S.board === 'team';
@@ -87,7 +88,7 @@ function boardTab() {
       <div class="board-key"><span>Round wins</span><span>Tonight</span><span>Points</span></div>
       <ol class="board">${list.map((p, i) => h`<li class="${(isTeam ? L.myTeams.has(p.id) : p.id === S.me?.id) ? 'me' : ''}">
         <span class="rank">${i + 1}</span>
-        <span class="who">${p.name}<small>${p.mmr} MMR</small></span>
+        <span class="who">${p.name}<small>${p.mmr} MMR${p.crowns ? `, ${p.crowns} ${p.crowns === 1 ? 'crown' : 'crowns'}` : ''}</small></span>
         <span class="rw">${s.round?.status === 'active' ? p.rw : '–'}</span>
         <span class="wl">${p.w}–${p.l}</span>
         <span class="pts">${p.pts}</span></li>`)}</ol>`
@@ -100,10 +101,11 @@ function boardTab() {
   <div class="seg" role="tablist">${seg.map(([id, label]) => h`<button role="tab" data-act="board" data-board="${id}" class="${S.board === id ? 'on' : ''}" aria-selected="${String(S.board === id)}">${label}</button>`)}</div>
   ${rows}
   ${S.board !== 'chips' && s.podiums.length ? h`<h2>Rounds so far</h2><ul class="rounds">${s.podiums.map((r) => h`<li><strong>Round ${r.n}</strong>
-      ${r[kind].length ? h`<span>${r[kind].map(([id, place, pts]) => h`<em>${ordinal(place)} ${nameOf(kind, id)} <b>+${pts}</b></em>`)}</span>` : h`<span>No ${kind === 'team' ? 'team' : 'player'} games</span>`}</li>`)}</ul>` : ''}
+      ${r[kind].length ? h`<span>${r[kind].map(([id, place, pts]) => h`<em>${ordinal(place)} ${nameOf(kind, id)} <b>+${pts}</b></em>`)}</span>` : h`<span>No ${kind === 'team' ? 'team' : 'player'} games</span>`}</li>`)}
+      ${kind === 'solo' && s.chipBonus.length ? h`<li><strong>Chip bonus</strong><span>${s.chipBonus.map(([id, place, pts]) => h`<em>${ordinal(place)} ${nameOf('solo', id)} <b>+${pts}</b></em>`)}</span></li>` : ''}</ul>` : ''}
   ${s.feed.length ? h`<h2>Latest results</h2><ul class="feed">${s.feed.map((m) => {
     const w = m.winner === 'a' ? m.a : m.b, l = m.winner === 'a' ? m.b : m.a;
-    return h`<li><span><strong>${nameOf(m.kind, w)}</strong> beat ${nameOf(m.kind, l)}</span><small>${gameName(m.game)}, +${Math.abs(m.da)} MMR</small></li>`;
+    return h`<li><span><strong>${nameOf(m.kind, w)}</strong> beat ${nameOf(m.kind, l)}</span><small>${gameName(m.game)}, +${Math.abs(m.da)} MMR${m.crown ? ', crown' : ''}</small></li>`;
   })}</ul>` : ''}`;
 }
 
@@ -156,8 +158,10 @@ function otherMatch(m, canBet) {
   };
   const state = m.status === 'disputed' ? 'In dispute' : m.status === 'reported' ? `${nameOf(m.kind, m[m.winner])} reported a win` : open
     ? h`Betting closes in <span data-clock="${m.betsCloseAt}">${clock(m.betsCloseAt - serverNow())}</span>` : 'Betting closed, game in play';
+  const hill = s.hills.find((x) => x.game === m.game && x.kind === m.kind && (x.king === m.a || x.king === m.b));
   return h`<li class="card"><div class="card-top"><span>${gameName(m.game)}</span><span>${state}</span></div>
     <div class="versus">${sideBtn('a')}<i>v</i>${sideBtn('b')}</div>
+    ${hill ? h`<p class="note">Winner stays on. ${nameOf(m.kind, hill.king)} has won ${hill.streak} in a row here.</p>` : ''}
     ${myBet ? h`<p class="note">You win ${Math.floor(myBet[3] * myBet[4])} chips if ${nameOf(m.kind, m[myBet[2]])} wins.</p>` : total ? h`<p class="note">${total} chips riding on this from ${bets.length} ${bets.length === 1 ? 'player' : 'players'}.</p>` : ''}</li>`;
 }
 
@@ -185,7 +189,9 @@ function playTab() {
   const P = S.play;
   const game = L.games.get(P.gameId) || null;
   const myTeams = s.teams.filter((t) => L.myTeams.has(t.id));
-  let kind = game ? (game.mode === 'either' ? P.kind || 'solo' : game.mode) : null;
+  const hill = hillOf(game);
+  const kind = game ? kindFor(game) : null;
+  const kindLocked = !!(hill && (hill.kind || hill.line.length));
   const team = kind === 'team' ? myTeams.find((t) => t.id === P.teamId) || myTeams[0] : null;
   const busy = (k, id) => s.matches.some((m) => m.kind === k && (m.a === id || m.b === id) && (m.status === 'open' || m.status === 'reported'));
   const meBusy = kind && (kind === 'solo' ? busy('solo', S.me.id) : team && busy('team', team.id));
@@ -196,34 +202,84 @@ function playTab() {
   } else if (game && meBusy) {
     picker = h`<div class="gate"><p>You already have a game going. Report it before starting another.</p><button class="btn primary" data-act="tab" data-tab="matches">Go to your game</button></div>`;
   } else if (game) {
-    const term = P.q.trim().toLowerCase();
-    const pool = (kind === 'solo' ? s.players.filter((p) => p.id !== S.me.id) : s.teams.filter((t) => !L.myTeams.has(t.id)))
-      .filter((p) => !term || p.name.toLowerCase().includes(term));
     picker = h`
       ${kind === 'team' && myTeams.length > 1 ? h`<h2>Playing as</h2><div class="chips-row">${myTeams.map((t) => h`<button data-act="play-team" data-id="${t.id}" class="${team.id === t.id ? 'on' : ''}">${t.name}</button>`)}</div>` : ''}
-      <h2>${kind === 'team' ? `Who is ${team.name} playing?` : 'Who are you playing?'}</h2>
-      <input id="opp-search" class="field" type="search" placeholder="Search by name" autocomplete="off" value="${P.q}" data-input="play-search">
-      ${pool.length ? h`<ul class="opps">${pool.map((p) => {
-        const b = busy(kind, p.id);
-        return h`<li><button ${b ? 'disabled' : ''} data-act="play-opponent" data-id="${p.id}"><span>${p.name}</span><small>${b ? 'In a game' : `${p.mmr} MMR`}</small></button></li>`;
-      })}</ul>` : h`<p class="empty">${term ? 'Nobody matches that name.' : kind === 'team' ? 'No other teams are here yet.' : 'Nobody else has joined yet.'}</p>`}`;
+      ${hill ? hillPanel(game, hill, kind, team, busy) : opponentPicker(kind, team, busy, kind === 'team' ? `Who is ${team.name} playing?` : 'Who are you playing?')}`;
   }
   return h`
     <h2>Pick a game</h2>
     <div class="chips-row">${s.games.map((x) => h`<button data-act="play-game" data-id="${x.id}" class="${game?.id === x.id ? 'on' : ''}">${x.name}</button>`)}</div>
-    ${game && game.mode === 'either' ? h`<div class="seg"><button data-act="play-kind" data-kind="solo" class="${kind === 'solo' ? 'on' : ''}">One v one</button><button data-act="play-kind" data-kind="team" class="${kind === 'team' ? 'on' : ''}">Team v team</button></div>` : ''}
+    ${game && game.mode === 'either' && !kindLocked ? h`<div class="seg"><button data-act="play-kind" data-kind="solo" class="${kind === 'solo' ? 'on' : ''}">One v one</button><button data-act="play-kind" data-kind="team" class="${kind === 'team' ? 'on' : ''}">Team v team</button></div>` : ''}
     ${picker}`;
+}
+
+function opponentPicker(kind, team, busy, heading) {
+  const s = S.snap;
+  const term = S.play.q.trim().toLowerCase();
+  const pool = (kind === 'solo' ? s.players.filter((p) => p.id !== S.me.id) : s.teams.filter((t) => !L.myTeams.has(t.id)))
+    .filter((p) => !term || p.name.toLowerCase().includes(term));
+  return h`<h2>${heading}</h2>
+    <input id="opp-search" class="field" type="search" placeholder="Search by name" autocomplete="off" value="${S.play.q}" data-input="play-search">
+    ${pool.length ? h`<ul class="opps">${pool.map((p) => {
+      const b = busy(kind, p.id);
+      return h`<li><button ${b ? 'disabled' : ''} data-act="play-opponent" data-id="${p.id}"><span>${p.name}</span><small>${b ? 'In a game' : `${p.mmr} MMR`}</small></button></li>`;
+    })}</ul>` : h`<p class="empty">${term ? 'Nobody matches that name.' : kind === 'team' ? 'No other teams are here yet.' : 'Nobody else has joined yet.'}</p>`}`;
+}
+
+// ---------- king of the hill ----------
+const hillOf = (game) => (game?.king ? S.snap.hills.find((x) => x.game === game.id) || { game: game.id, kind: null, king: null, streak: 0, line: [] } : null);
+/** One v one or teams for this game. A hill is locked to whichever its king or its line is playing. */
+function kindFor(game) {
+  const hill = hillOf(game);
+  return (hill && (hill.kind || hill.line[0]?.[0])) || (game.mode === 'either' ? S.play.kind || 'solo' : game.mode);
+}
+
+function hillPanel(game, hill, kind, team, busy) {
+  const s = S.snap;
+  const myId = kind === 'solo' ? S.me.id : team.id;
+  const cap = s.event.kingStreak;
+  const line = hill.line.map(([, id]) => id);
+  const pos = line.indexOf(myId);
+  const inPlay = s.matches.find((m) => m.game === game.id && (m.status === 'open' || m.status === 'reported'));
+  const data = h`data-game="${game.id}" data-kind="${kind}" data-team="${team?.id ?? ''}"`;
+  const lineBtn = pos >= 0
+    ? h`<button class="btn wide" data-act="hill-leave" ${data}>Leave the line</button>`
+    : h`<button class="btn primary wide" data-act="hill-join" ${data}>Get in line</button>`;
+  const lineList = line.length ? h`<h2>In line</h2><ol class="line">${line.map((id, i) => h`<li class="${id === myId ? 'me' : ''}"><span>${i + 1}</span>${nameOf(kind, id)}</li>`)}</ol>` : '';
+  const playing = inPlay ? h`<p class="note">${nameOf(inPlay.kind, inPlay.a)} v ${nameOf(inPlay.kind, inPlay.b)} is in play.</p>` : '';
+  const prize = `a crown and ${s.event.crownChips} chips`;
+
+  if (hill.king === null) {
+    const intro = h`<div class="hill"><p class="hill-king">Nobody holds ${game.name}</p><p>Winner stays on. Win ${cap} in a row to retire with ${prize}.</p></div>`;
+    if (inPlay) return h`${intro}${playing}${lineList}${lineBtn}`;
+    if (!line.length || pos === 0) return h`${intro}${lineList}${opponentPicker(kind, team, busy, 'Who are you playing?')}${pos === 0 ? lineBtn : ''}`;
+    return h`${intro}${lineList}<p class="note">${nameOf(kind, line[0])} is first in line and picks who they play.</p>${lineBtn}`;
+  }
+
+  const king = nameOf(kind, hill.king), iAmKing = hill.king === myId, left = cap - hill.streak;
+  const intro = h`<div class="hill"><p class="hill-king">${iAmKing ? 'You hold' : `${king} holds`} ${game.name}</p>
+    <p>${hill.streak} ${hill.streak === 1 ? 'win' : 'wins'} in a row. ${left} more and ${iAmKing ? 'you retire' : 'they retire'} with ${prize}.</p></div>`;
+  const stepDown = h`<button class="btn wide" data-act="hill-step-down" data-game="${game.id}">Step down</button>`;
+  if (inPlay) return h`${intro}${playing}${lineList}${iAmKing ? '' : lineBtn}`;
+  if (iAmKing) {
+    return line.length
+      ? h`${intro}${lineList}<button class="btn primary wide" data-act="play-opponent" data-id="${line[0]}">Play ${nameOf(kind, line[0])}, next in line</button>${stepDown}`
+      : h`${intro}${opponentPicker(kind, team, busy, 'Nobody is in line. Pick a challenger')}${stepDown}`;
+  }
+  if (busy(kind, hill.king)) return h`${intro}<p class="note">${king} is finishing another game.</p>${lineList}${lineBtn}`;
+  if (!line.length || pos === 0) return h`${intro}${lineList}<button class="btn primary wide" data-act="play-opponent" data-id="${hill.king}">Challenge ${king}</button>${pos === 0 ? lineBtn : ''}`;
+  return h`${intro}${lineList}${lineBtn}`;
 }
 
 export function startSheet(opponentId) {
   const s = S.snap, P = S.play;
   const game = L.games.get(P.gameId);
   if (!game) return;
-  const kind = game.mode === 'either' ? P.kind || 'solo' : game.mode;
+  const kind = kindFor(game);
   const myTeams = s.teams.filter((t) => L.myTeams.has(t.id));
   const team = kind === 'team' ? myTeams.find((t) => t.id === P.teamId) || myTeams[0] : null;
   openSheet(h`<h2>${game.name} against ${nameOf(kind, opponentId)}</h2>
-    <p>${kind === 'team' ? `${team.name} takes them on. ` : ''}When the game ends, either side reports who won.${s.event.betWindow ? ` Others get ${s.event.betWindow >= 120 ? `${Math.round(s.event.betWindow / 60)} minutes` : `${s.event.betWindow} seconds`} to bet on it.` : ''}</p>
+    <p>${kind === 'team' ? `${team.name} takes them on. ` : ''}${game.king ? 'Winner stays on. ' : ''}When the game ends, either side reports who won.${s.event.betWindow ? ` Others get ${s.event.betWindow >= 120 ? `${Math.round(s.event.betWindow / 60)} minutes` : `${s.event.betWindow} seconds`} to bet on it.` : ''}</p>
     <button class="btn primary wide" data-act="play-start" data-opponent="${opponentId}" data-kind="${kind}" data-team="${team?.id ?? ''}" data-game="${game.id}">Start the game</button>
     <button class="btn wide" data-act="sheet-close">Not yet</button>`);
 }

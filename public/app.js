@@ -243,6 +243,15 @@ const actions = {
   },
   'scan-pick': async (d) => openGame(Number(d.id), P.scan.game),
 
+  // king of the hill
+  'hill-join': async (d) => { await api(`/events/${S.eventId}/hills/${d.game}/line`, { kind: d.kind, teamId: d.team ? Number(d.team) : undefined }); toast('You are in line'); },
+  'hill-leave': async (d) => { await api(`/events/${S.eventId}/hills/${d.game}/leave`, { kind: d.kind, teamId: d.team ? Number(d.team) : undefined }); toast('You left the line'); },
+  'hill-step-down': async (d) => {
+    if (!d.sure) return confirmSheet('Step down from the hill?', 'Your run ends here without a crown, and the game opens up for the next players.', 'Step down', 'hill-step-down', { game: d.game });
+    closeSheet(); await api(`/events/${S.eventId}/hills/${d.game}/step-down`, {}); toast('You stepped down');
+  },
+  'host-clear-hill': async (d) => { await api(`/host/events/${S.eventId}/hills/${d.game}/clear`, {}); toast('Hill cleared'); },
+
   'team-leave': async (d) => {
     if (!d.sure) return confirmSheet(`Leave ${d.name}?`, 'You can rejoin later with the team code.', 'Leave team', 'team-leave', { id: d.id, name: d.name });
     closeSheet(); await api(`/teams/${d.id}/leave`, {}); await loadMe(); render();
@@ -305,8 +314,8 @@ const forms = {
     if (f.startsAt) f.startsAt = new Date(f.startsAt).toISOString();
     const r = await api('/host/events', f); go(`/host/e/${r.id}`);
   },
-  'game-create': async (f, form) => { await api('/host/games', f); form.reset(); await loadGames(); render(); toast('Game added'); },
-  'game-edit': async (f, form) => { await api(`/host/games/${form.dataset.id}/edit`, { ...f, active: form.querySelector('[name=active]').checked }); await loadGames(); render(); toast('Changes saved'); },
+  'game-create': async (f, form) => { await api('/host/games', { ...f, king: form.querySelector('[name=king]').checked }); form.reset(); await loadGames(); render(); toast('Game added'); },
+  'game-edit': async (f, form) => { await api(`/host/games/${form.dataset.id}/edit`, { ...f, active: form.querySelector('[name=active]').checked, king: form.querySelector('[name=king]').checked }); await loadGames(); render(); toast('Changes saved'); },
 };
 document.addEventListener('submit', async (e) => {
   const form = e.target.closest('form[data-form]');

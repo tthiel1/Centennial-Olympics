@@ -15,7 +15,8 @@ report who won, and every phone and the bar's TV update within a fraction of a s
    result freezes until a host settles it.
 5. When the clock runs out, the host taps **Score round**. The top three by wins get
    3, 2 and 1 points (ties share a place). Players and teams are scored separately.
-6. Repeat rounds, then **End the event**. Results stay on the home page.
+6. Repeat rounds, then **End the event**. The top three chip holders who finished with
+   more chips than they started with get 3, 2 and 1 bonus points. Results stay on the home page.
 
 Other rules built in:
 
@@ -25,8 +26,13 @@ Other rules built in:
 - **Chips** are play points with no cash value. You cannot bet on a game you are in.
   A win pays more when you back the underdog. Chips have their own leaderboard.
 - One game at a time per player (and per team).
+- **Winner stays on** (king of the hill) is a switch on each game. On those games the
+  winner holds the hill and the next challenger comes from the line. Three wins in a
+  row earns a crown and 25 bonus chips, then the king steps off and the hill opens up.
+  A king can also step down early with no crown. Hills and lines reset every round.
 
-All of the numbers above (round length, starting chips, betting window) are set per event.
+All of the numbers above (round length, starting chips, betting window, wins for a crown,
+crown chips) are set per event.
 The scoring rules themselves live in `server/logic.js`.
 
 ## Pages
