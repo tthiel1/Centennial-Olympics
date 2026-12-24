@@ -2,6 +2,7 @@
 //
 //   npm run simulate                    (server on http://localhost:3000, empty database)
 //   node scripts/simulate.js https://your-test-site
+//   SIM_API=/api/play node scripts/simulate.js      (if the backend addresses sit under a prefix)
 //
 // It needs an EMPTY database, because the first account created becomes the host.
 // Never point it at the real site: it fills the database with made-up players.
@@ -10,6 +11,7 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 
 const BASE = (process.argv[2] || 'http://localhost:3000').replace(/\/$/, '');
+const API = process.env.SIM_API || '/api'; // set SIM_API=/api/play if the backend lives under a prefix
 const PLAYERS = Number(process.env.SIM_PLAYERS || 24);
 let checks = 0;
 const ok = (cond, msg) => { assert.ok(cond, msg); checks++; };
@@ -18,7 +20,7 @@ const eq = (a, b, msg) => { assert.deepEqual(a, b, msg); checks++; };
 class Client {
   constructor(name) { this.name = name; this.cookie = ''; this.id = null; }
   async call(path, body) {
-    const res = await fetch(`${BASE}/api${path}`, {
+    const res = await fetch(`${BASE}${API}${path}`, {
       method: body === undefined ? 'GET' : 'POST',
       headers: { ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...(this.cookie ? { Cookie: this.cookie } : {}) },
       body: body === undefined ? undefined : JSON.stringify(body),
@@ -45,7 +47,7 @@ class Listener {
   constructor(eventId) { this.eventId = eventId; this.snap = null; this.waiters = []; this.frames = 0; }
   async start() {
     this.ctrl = new AbortController();
-    const res = await fetch(`${BASE}/api/events/${this.eventId}/stream`, { signal: this.ctrl.signal });
+    const res = await fetch(`${BASE}${API}/events/${this.eventId}/stream`, { signal: this.ctrl.signal });
     const reader = res.body.getReader(); const dec = new TextDecoder(); let buf = '';
     (async () => {
       try {
@@ -99,7 +101,7 @@ const run = async () => {
   const games = (await host.call('/games')).games;
   const G = Object.fromEntries(games.map((g) => [g.slug, g]));
   ok(G['bucket-golf'] && G.cornhole && G['mini-golf'], 'games created with stable slugs');
-  const qr = await fetch(`${BASE}/api/games/bucket-golf/qr.svg`);
+  const qr = await fetch(`${BASE}${API}/games/bucket-golf/qr.svg`);
   ok(qr.ok && (await qr.text()).includes('<svg'), 'game QR code renders');
 
   const teamIds = [];
